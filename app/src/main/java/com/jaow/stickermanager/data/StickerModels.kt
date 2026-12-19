@@ -19,5 +19,17 @@ data class StandaloneSticker(
     val name: String,
     val sizeBytes: Long,
     val lastModified: Long,
-    val rawPath: String? = null
+    val rawPath: String? = null,
+    val packId: String? = null,
+    val packName: String? = null,
+    val publisher: String? = null,
+    val emojis: List<String> = emptyList()
+)
+
+data class WaPackGroup(
+    val key: String,
+    val name: String,
+    val publisher: String,
+    val stickers: List<StandaloneSticker>,
+    val isStandalone: Boolean = false
 )

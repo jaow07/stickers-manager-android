@@ -8,6 +8,8 @@ import android.os.Environment
 import android.provider.MediaStore
 import com.jaow.stickermanager.data.StickerPack
 import com.jaow.stickermanager.data.StickerRepository
+import com.jaow.stickermanager.data.WaPackGroup
+import com.jaow.stickermanager.shizuku.ShizukuManager
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -105,6 +107,36 @@ object ExportHelper {
         return saveBytesToDownloads(
             context,
             "${safePack}_${pack.stickers.size}fig.zip",
+            "application/zip",
+            baos.toByteArray()
+        )
+    }
+
+    fun exportWaPackAsZip(
+        context: Context,
+        shizukuManager: ShizukuManager,
+        group: WaPackGroup
+    ): String? {
+        val safePack = group.name.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifEmpty { "whatsapp_pack" }
+        val baos = ByteArrayOutputStream()
+        var added = 0
+        ZipOutputStream(baos).use { zip ->
+            for (s in group.stickers) {
+                val bytes = if (s.rawPath != null) {
+                    shizukuManager.materializeToCache(s.rawPath)?.readBytes()
+                } else {
+                    context.contentResolver.openInputStream(Uri.parse(s.uriString))?.use { it.readBytes() }
+                } ?: continue
+                zip.putNextEntry(ZipEntry(s.name))
+                zip.write(bytes)
+                zip.closeEntry()
+                added++
+            }
+        }
+        if (added == 0) return null
+        return saveBytesToDownloads(
+            context,
+            "${safePack}_${added}fig.zip",
             "application/zip",
             baos.toByteArray()
         )

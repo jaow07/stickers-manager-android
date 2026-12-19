@@ -45,6 +45,8 @@ import coil.ImageLoader
 import com.jaow.stickermanager.data.StandaloneSticker
 import com.jaow.stickermanager.data.StickerPack
 import com.jaow.stickermanager.data.StickerRepository
+import com.jaow.stickermanager.data.WaMetadataCache
+import com.jaow.stickermanager.data.WaPackGroup
 import com.jaow.stickermanager.shizuku.ShizukuManager
 import com.jaow.stickermanager.shizuku.ShizukuStatus
 import com.jaow.stickermanager.shizuku.ShizukuStickerFetcher
@@ -66,8 +68,15 @@ import com.jaow.stickermanager.util.ImageConverter
 import com.jaow.stickermanager.util.ResizeMode
 import com.jaow.stickermanager.util.WhatsAppHelper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : ComponentActivity() {
 
@@ -142,6 +151,11 @@ private fun StickerManagerApp(
     var safUri by remember { mutableStateOf(repo.getSafFolderUri()) }
     var standalone by remember { mutableStateOf<List<StandaloneSticker>>(emptyList()) }
     var loadingStandalone by remember { mutableStateOf(false) }
+    var scanningMeta by remember { mutableStateOf(false) }
+    var scanDone by remember { mutableIntStateOf(0) }
+    var scanTotal by remember { mutableIntStateOf(0) }
+    val metaCache = remember { WaMetadataCache(activity).apply { load() } }
+    var scanJob by remember { mutableStateOf<Job?>(null) }
 
     var resizeMode by remember { mutableStateOf(ResizeMode.CONTAIN) }
     var pendingImportPackTarget by remember { mutableStateOf<StickerPack?>(null) }
@@ -156,13 +170,84 @@ private fun StickerManagerApp(
     }
 
     fun loadStandaloneFromShizuku() {
-        scope.launch {
+        scanJob?.cancel()
+        scanJob = scope.launch {
             loadingStandalone = true
-            val list = withContext(Dispatchers.IO) {
+            val rawList = withContext(Dispatchers.IO) {
                 shizukuManager.listWhatsAppStickers()
             }
-            standalone = list
+
+            // Apply cached metadata immediately so packs show up instantly
+            val mutable = rawList.toMutableList()
+            val toScanIndices = mutableListOf<Int>()
+            for (i in mutable.indices) {
+                val s = mutable[i]
+                val path = s.rawPath ?: continue
+                val (hit, cachedMeta) = metaCache.get(path, s.sizeBytes, s.lastModified)
+                if (hit) {
+                    if (cachedMeta != null) {
+                        mutable[i] = s.copy(
+                            packId = cachedMeta.packId,
+                            packName = cachedMeta.packName,
+                            publisher = cachedMeta.publisher,
+                            emojis = cachedMeta.emojis
+                        )
+                    }
+                } else {
+                    toScanIndices.add(i)
+                }
+            }
+            standalone = mutable.toList()
             loadingStandalone = false
+
+            if (toScanIndices.isEmpty()) {
+                scanningMeta = false
+                scanDone = 0
+                scanTotal = 0
+                return@launch
+            }
+
+            scanningMeta = true
+            scanTotal = toScanIndices.size
+            scanDone = 0
+            val doneCounter = AtomicInteger(0)
+            val sem = Semaphore(8)
+
+            withContext(Dispatchers.IO) {
+                coroutineScope {
+                    toScanIndices.map { idx ->
+                        async {
+                            sem.withPermit {
+                                val s = mutable[idx]
+                                val path = s.rawPath ?: return@withPermit
+                                val meta = shizukuManager.readMetadata(path, s.sizeBytes)
+                                metaCache.put(path, s.sizeBytes, s.lastModified, meta)
+                                if (meta != null) {
+                                    synchronized(mutable) {
+                                        mutable[idx] = s.copy(
+                                            packId = meta.packId,
+                                            packName = meta.packName,
+                                            publisher = meta.publisher,
+                                            emojis = meta.emojis
+                                        )
+                                    }
+                                }
+                                val d = doneCounter.incrementAndGet()
+                                if (d % 25 == 0 || d == toScanIndices.size) {
+                                    val snapshot = synchronized(mutable) { mutable.toList() }
+                                    withContext(Dispatchers.Main) {
+                                        scanDone = d
+                                        standalone = snapshot
+                                    }
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+                metaCache.save()
+            }
+            standalone = mutable.toList()
+            scanningMeta = false
         }
     }
 
@@ -425,6 +510,9 @@ private fun StickerManagerApp(
                 shizukuFolder = shizukuFolder,
                 folderLinked = safUri != null,
                 loading = loadingStandalone,
+                scanningMeta = scanningMeta,
+                scanDone = scanDone,
+                scanTotal = scanTotal,
                 stickers = standalone,
                 packs = packs,
                 onRequestShizuku = { shizukuManager.requestPermission() },
@@ -442,6 +530,15 @@ private fun StickerManagerApp(
                             ExportHelper.exportStandaloneSticker(activity, resolved, item.name, asPng)
                         }
                         toast(if (path != null) "Salvo em $path" else "Erro ao baixar figurinha.")
+                    }
+                },
+                onDownloadWaPackZip = { group: WaPackGroup ->
+                    scope.launch {
+                        toast("Gerando ZIP de \"${group.name}\" (${group.stickers.size} fig)...")
+                        val path = withContext(Dispatchers.IO) {
+                            ExportHelper.exportWaPackAsZip(activity, shizukuManager, group)
+                        }
+                        toast(if (path != null) "Pack salvo em $path" else "Erro ao gerar ZIP.")
                     }
                 },
                 onAddToPack = { item, pack ->

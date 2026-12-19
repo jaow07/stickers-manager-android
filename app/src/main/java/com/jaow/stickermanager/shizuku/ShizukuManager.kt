@@ -3,6 +3,8 @@ package com.jaow.stickermanager.shizuku
 import android.content.Context
 import android.content.pm.PackageManager
 import com.jaow.stickermanager.data.StandaloneSticker
+import com.jaow.stickermanager.util.StickerExifMetadata
+import com.jaow.stickermanager.util.WebpMetadataParser
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -219,6 +221,24 @@ class ShizukuManager(private val context: Context) {
         } finally {
             fetchLimiter.release()
         }
+    }
+
+    fun readMetadata(fullPath: String, sizeBytes: Long): StickerExifMetadata? {
+        // Fast path: if already cached as a file in cacheDir, parse directly with zero shell call
+        val safeName = fullPath.hashCode().toUInt().toString(16) + "_" + fullPath.substringAfterLast('/')
+        val cachedFile = File(cacheDir, safeName)
+        if (cachedFile.exists() && cachedFile.length() > 0L) {
+            return runCatching { WebpMetadataParser.parse(cachedFile.readBytes()) }.getOrNull()
+        }
+
+        // Fast Shizuku path: EXIF JSON chunk is normally at the tail of WebP
+        val qPath = shellQuote(fullPath)
+        val tailCmd = if (sizeBytes in 1..6144) "cat $qPath" else "tail -c 6144 $qPath"
+        val tailRes = execShBytes(tailCmd)
+        if (tailRes != null && tailRes.first == 0) {
+            WebpMetadataParser.parse(tailRes.second)?.let { return it }
+        }
+        return null
     }
 
     fun deleteFile(fullPath: String): Boolean {
