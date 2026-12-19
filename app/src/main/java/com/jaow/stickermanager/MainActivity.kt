@@ -29,6 +29,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -39,9 +40,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.documentfile.provider.DocumentFile
+import coil.Coil
+import coil.ImageLoader
 import com.jaow.stickermanager.data.StandaloneSticker
 import com.jaow.stickermanager.data.StickerPack
 import com.jaow.stickermanager.data.StickerRepository
+import com.jaow.stickermanager.shizuku.ShizukuManager
+import com.jaow.stickermanager.shizuku.ShizukuStatus
+import com.jaow.stickermanager.shizuku.ShizukuStickerFetcher
 import com.jaow.stickermanager.ui.CreatePackDialog
 import com.jaow.stickermanager.ui.PackDetailScreen
 import com.jaow.stickermanager.ui.PacksScreen
@@ -66,19 +72,37 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity() {
 
     private var onWhatsAppResultMessage: ((String) -> Unit)? = null
+    private lateinit var shizukuManager: ShizukuManager
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val repo = StickerRepository(this)
+        shizukuManager = ShizukuManager(this)
+        shizukuManager.register()
+
+        val imageLoader = ImageLoader.Builder(this)
+            .components {
+                add(ShizukuStickerFetcher.Factory(shizukuManager))
+            }
+            .crossfade(true)
+            .build()
+        Coil.setImageLoader(imageLoader)
+
         setContent {
             StickerManagerTheme {
                 StickerManagerApp(
                     activity = this,
                     repo = repo,
+                    shizukuManager = shizukuManager,
                     registerResultCallback = { cb -> onWhatsAppResultMessage = cb }
                 )
             }
         }
+    }
+
+    override fun onDestroy() {
+        shizukuManager.unregister()
+        super.onDestroy()
     }
 
     @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
@@ -102,6 +126,7 @@ class MainActivity : ComponentActivity() {
 private fun StickerManagerApp(
     activity: ComponentActivity,
     repo: StickerRepository,
+    shizukuManager: ShizukuManager,
     registerResultCallback: ((String) -> Unit) -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -112,6 +137,8 @@ private fun StickerManagerApp(
     var openPackId by remember { mutableStateOf<String?>(null) }
     var showCreatePack by remember { mutableStateOf(false) }
 
+    val shizukuStatus by shizukuManager.status.collectAsState()
+    val shizukuFolder by shizukuManager.activeFolder.collectAsState()
     var safUri by remember { mutableStateOf(repo.getSafFolderUri()) }
     var standalone by remember { mutableStateOf<List<StandaloneSticker>>(emptyList()) }
     var loadingStandalone by remember { mutableStateOf(false) }
@@ -128,7 +155,18 @@ private fun StickerManagerApp(
         packs = repo.getPacks()
     }
 
-    fun loadStandaloneFrom(uri: Uri?) {
+    fun loadStandaloneFromShizuku() {
+        scope.launch {
+            loadingStandalone = true
+            val list = withContext(Dispatchers.IO) {
+                shizukuManager.listWhatsAppStickers()
+            }
+            standalone = list
+            loadingStandalone = false
+        }
+    }
+
+    fun loadStandaloneFromSaf(uri: Uri?) {
         if (uri == null) {
             standalone = emptyList()
             return
@@ -158,9 +196,36 @@ private fun StickerManagerApp(
         }
     }
 
+    fun refreshStandalone() {
+        if (shizukuStatus == ShizukuStatus.READY) {
+            loadStandaloneFromShizuku()
+        } else if (safUri != null) {
+            loadStandaloneFromSaf(safUri)
+        } else {
+            shizukuManager.refreshState()
+        }
+    }
+
     LaunchedEffect(Unit) {
         registerResultCallback { msg -> toast(msg) }
-        if (safUri != null) loadStandaloneFrom(safUri)
+    }
+
+    LaunchedEffect(shizukuStatus) {
+        if (shizukuStatus == ShizukuStatus.READY) {
+            loadStandaloneFromShizuku()
+        } else if (safUri != null && standalone.isEmpty()) {
+            loadStandaloneFromSaf(safUri)
+        }
+    }
+
+    suspend fun resolveStickerUri(item: StandaloneSticker): Uri? {
+        return if (item.rawPath != null) {
+            withContext(Dispatchers.IO) {
+                shizukuManager.materializeToCache(item.rawPath)?.let { Uri.fromFile(it) }
+            }
+        } else {
+            Uri.parse(item.uriString)
+        }
     }
 
     val folderPicker = rememberLauncherForActivityResult(
@@ -171,7 +236,7 @@ private fun StickerManagerApp(
             runCatching { activity.contentResolver.takePersistableUriPermission(uri, flags) }
             repo.setSafFolderUri(uri)
             safUri = uri
-            loadStandaloneFrom(uri)
+            loadStandaloneFromSaf(uri)
             toast("Pasta vinculada!")
         }
     }
@@ -284,7 +349,7 @@ private fun StickerManagerApp(
                     Text(
                         text = when (selectedTab) {
                             0 -> "Stickers Manager"
-                            1 -> "Figurinhas Avulsas"
+                            1 -> "Figurinhas WhatsApp"
                             else -> "Ferramentas"
                         },
                         fontWeight = FontWeight.Bold
@@ -322,7 +387,7 @@ private fun StickerManagerApp(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
                     icon = { Icon(Icons.Outlined.FolderSpecial, contentDescription = null) },
-                    label = { Text("Avulsas") },
+                    label = { Text("WhatsApp") },
                     colors = NavigationBarItemDefaults.colors(
                         selectedIconColor = Emerald,
                         selectedTextColor = Emerald,
@@ -356,29 +421,38 @@ private fun StickerManagerApp(
                 modifier = Modifier.padding(padding)
             )
             1 -> StandaloneScreen(
+                shizukuStatus = shizukuStatus,
+                shizukuFolder = shizukuFolder,
                 folderLinked = safUri != null,
                 loading = loadingStandalone,
                 stickers = standalone,
                 packs = packs,
+                onRequestShizuku = { shizukuManager.requestPermission() },
+                onRetryShizuku = { shizukuManager.refreshState() },
                 onPickFolder = { folderPicker.launch(safUri) },
-                onRefresh = { loadStandaloneFrom(safUri) },
+                onRefresh = { refreshStandalone() },
                 onDownloadSticker = { item, asPng ->
                     scope.launch {
+                        val resolved = resolveStickerUri(item)
+                        if (resolved == null) {
+                            toast("Falha ao ler figurinha.")
+                            return@launch
+                        }
                         val path = withContext(Dispatchers.IO) {
-                            ExportHelper.exportStandaloneSticker(
-                                activity,
-                                Uri.parse(item.uriString),
-                                item.name,
-                                asPng
-                            )
+                            ExportHelper.exportStandaloneSticker(activity, resolved, item.name, asPng)
                         }
                         toast(if (path != null) "Salvo em $path" else "Erro ao baixar figurinha.")
                     }
                 },
                 onAddToPack = { item, pack ->
                     scope.launch {
+                        val resolved = resolveStickerUri(item)
+                        if (resolved == null) {
+                            toast("Falha ao ler figurinha.")
+                            return@launch
+                        }
                         val added = withContext(Dispatchers.IO) {
-                            repo.addStickerFromUri(pack.identifier, Uri.parse(item.uriString), resizeMode)
+                            repo.addStickerFromUri(pack.identifier, resolved, resizeMode)
                         }
                         if (added != null) {
                             WhatsAppHelper.notifyPackChanged(activity, pack.identifier)
@@ -392,9 +466,13 @@ private fun StickerManagerApp(
                 onDeleteSticker = { item ->
                     scope.launch {
                         val deleted = withContext(Dispatchers.IO) {
-                            runCatching {
-                                DocumentFile.fromSingleUri(activity, Uri.parse(item.uriString))?.delete() == true
-                            }.getOrDefault(false)
+                            if (item.rawPath != null) {
+                                shizukuManager.deleteFile(item.rawPath)
+                            } else {
+                                runCatching {
+                                    DocumentFile.fromSingleUri(activity, Uri.parse(item.uriString))?.delete() == true
+                                }.getOrDefault(false)
+                            }
                         }
                         if (deleted) {
                             standalone = standalone.filterNot { it.uriString == item.uriString }

@@ -18,5 +18,6 @@ data class StandaloneSticker(
     val uriString: String,
     val name: String,
     val sizeBytes: Long,
-    val lastModified: Long
+    val lastModified: Long,
+    val rawPath: String? = null
 )

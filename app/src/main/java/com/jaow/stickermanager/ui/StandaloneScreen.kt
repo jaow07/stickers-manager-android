@@ -20,14 +20,18 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -44,6 +48,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.jaow.stickermanager.data.StandaloneSticker
 import com.jaow.stickermanager.data.StickerPack
+import com.jaow.stickermanager.shizuku.ShizukuStatus
+import com.jaow.stickermanager.shizuku.ShizukuStickerRef
+import com.jaow.stickermanager.ui.theme.BgDark
 import com.jaow.stickermanager.ui.theme.CardDark
 import com.jaow.stickermanager.ui.theme.Emerald
 import com.jaow.stickermanager.ui.theme.TextPrimary
@@ -51,10 +58,14 @@ import com.jaow.stickermanager.ui.theme.TextSecondary
 
 @Composable
 fun StandaloneScreen(
+    shizukuStatus: ShizukuStatus,
+    shizukuFolder: String?,
     folderLinked: Boolean,
     loading: Boolean,
     stickers: List<StandaloneSticker>,
     packs: List<StickerPack>,
+    onRequestShizuku: () -> Unit,
+    onRetryShizuku: () -> Unit,
     onPickFolder: () -> Unit,
     onRefresh: () -> Unit,
     onDownloadSticker: (StandaloneSticker, Boolean) -> Unit,
@@ -71,7 +82,10 @@ fun StandaloneScreen(
         else stickers.filter { it.name.contains(query.trim(), ignoreCase = true) }
     }
 
-    if (!folderLinked) {
+    val usingDirectShizuku = shizukuStatus == ShizukuStatus.READY
+    val hasSource = usingDirectShizuku || folderLinked
+
+    if (!hasSource) {
         Box(
             modifier = modifier
                 .fillMaxSize()
@@ -86,11 +100,24 @@ fun StandaloneScreen(
                         .background(CardDark),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Outlined.FolderOpen, contentDescription = null, tint = Emerald, modifier = Modifier.size(40.dp))
+                    if (shizukuStatus == ShizukuStatus.CONNECTING) {
+                        CircularProgressIndicator(color = Emerald)
+                    } else {
+                        Icon(
+                            if (shizukuStatus == ShizukuStatus.NEEDS_PERMISSION) Icons.Outlined.Security else Icons.Outlined.Bolt,
+                            contentDescription = null,
+                            tint = Emerald,
+                            modifier = Modifier.size(40.dp)
+                        )
+                    }
                 }
                 Spacer(Modifier.height(18.dp))
                 Text(
-                    "Pasta de figurinhas avulsas",
+                    text = when (shizukuStatus) {
+                        ShizukuStatus.NEEDS_PERMISSION -> "Liberar Shizuku"
+                        ShizukuStatus.CONNECTING -> "Conectando ao Shizuku..."
+                        else -> "Acesso direto via Shizuku"
+                    },
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = TextPrimary,
@@ -98,16 +125,48 @@ fun StandaloneScreen(
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Selecione a pasta onde estão suas figurinhas (ex.: Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Stickers) para ver, baixar, apagar ou adicionar em packs.",
+                    text = when (shizukuStatus) {
+                        ShizukuStatus.NEEDS_PERMISSION ->
+                            "O Shizuku está ativo! Toque abaixo para liberar acesso direto à pasta de figurinhas do WhatsApp."
+                        ShizukuStatus.CONNECTING ->
+                            "Iniciando serviço de arquivos privilegiado..."
+                        else ->
+                            "Inicie o Shizuku no celular para ler e apagar figurinhas direto do WhatsApp sem escolher pasta nenhuma."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary,
                     textAlign = TextAlign.Center
                 )
                 Spacer(Modifier.height(22.dp))
-                Button(onClick = onPickFolder) {
-                    Icon(Icons.Outlined.FolderOpen, contentDescription = null)
+                if (shizukuStatus == ShizukuStatus.NEEDS_PERMISSION) {
+                    Button(
+                        onClick = onRequestShizuku,
+                        colors = ButtonDefaults.buttonColors(containerColor = Emerald, contentColor = BgDark),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Outlined.Bolt, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Permitir Shizuku (acesso direto)")
+                    }
+                } else if (shizukuStatus != ShizukuStatus.CONNECTING) {
+                    Button(
+                        onClick = onRetryShizuku,
+                        colors = ButtonDefaults.buttonColors(containerColor = Emerald, contentColor = BgDark),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Verificar Shizuku")
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = onPickFolder,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Selecionar pasta")
+                    Text("Escolher pasta manualmente")
                 }
             }
         }
@@ -122,24 +181,43 @@ fun StandaloneScreen(
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
-            Row(
-                modifier = Modifier.padding(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text("Buscar (${stickers.size})") },
-                    leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                FilledTonalIconButton(onClick = onRefresh) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "Atualizar")
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (usingDirectShizuku) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    ) {
+                        Icon(Icons.Outlined.Bolt, contentDescription = null, tint = Emerald, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Shizuku direto • ${stickers.size} figurinhas" +
+                                if (shizukuFolder?.contains("w4b") == true) " (Business)" else " (WhatsApp)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Emerald,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
-                FilledTonalIconButton(onClick = onPickFolder) {
-                    Icon(Icons.Outlined.FolderOpen, contentDescription = "Trocar pasta")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = { Text("Buscar (${stickers.size})") },
+                        leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilledTonalIconButton(onClick = onRefresh) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = "Atualizar")
+                    }
+                    if (!usingDirectShizuku) {
+                        FilledTonalIconButton(onClick = onPickFolder) {
+                            Icon(Icons.Outlined.FolderOpen, contentDescription = "Trocar pasta")
+                        }
+                    }
                 }
             }
         }
@@ -161,8 +239,9 @@ fun StandaloneScreen(
                 modifier = Modifier.fillMaxSize()
             ) {
                 items(filtered, key = { it.uriString }) { item ->
+                    val model: Any = item.rawPath?.let { ShizukuStickerRef(it) } ?: Uri.parse(item.uriString)
                     StickerTile(
-                        model = Uri.parse(item.uriString),
+                        model = model,
                         contentDescription = item.name,
                         onClick = { preview = item }
                     )
@@ -172,10 +251,11 @@ fun StandaloneScreen(
     }
 
     preview?.let { item ->
+        val model: Any = item.rawPath?.let { ShizukuStickerRef(it) } ?: Uri.parse(item.uriString)
         StickerPreviewDialog(
-            model = Uri.parse(item.uriString),
+            model = model,
             title = item.name,
-            subtitle = "${item.sizeBytes / 1024} KB • Avulsa",
+            subtitle = "${item.sizeBytes / 1024} KB • ${if (item.rawPath != null) "WhatsApp (Shizuku)" else "Avulsa"}",
             onDismiss = { preview = null },
             onDownloadWebp = {
                 onDownloadSticker(item, false)
