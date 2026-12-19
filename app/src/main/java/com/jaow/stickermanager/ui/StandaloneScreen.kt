@@ -96,15 +96,20 @@ fun StandaloneScreen(
     var query by remember { mutableStateOf("") }
     // 0 = Packs (default), 1 = Todas, 2 = Sem pack
     var viewMode by remember { mutableIntStateOf(0) }
+    var onlySaved by remember { mutableStateOf(true) }
     var openGroupKey by remember { mutableStateOf<String?>(null) }
     var preview by remember { mutableStateOf<StandaloneSticker?>(null) }
     var pickPackFor by remember { mutableStateOf<StandaloneSticker?>(null) }
 
     val usingDirectShizuku = shizukuStatus == ShizukuStatus.READY
     val hasSource = usingDirectShizuku || folderLinked
+    val savedCount = remember(stickers) { stickers.count { it.savedInAccount } }
+    val scopedStickers = remember(stickers, onlySaved, savedCount) {
+        if (onlySaved && savedCount > 0) stickers.filter { it.savedInAccount } else stickers
+    }
 
-    val allGroups = remember(stickers) {
-        val grouped = stickers.groupBy { s ->
+    val allGroups = remember(scopedStickers) {
+        val grouped = scopedStickers.groupBy { s ->
             val id = s.packId?.takeIf { it.isNotBlank() }
             if (id != null) id else "__standalone__"
         }
@@ -149,11 +154,11 @@ fun StandaloneScreen(
         }
     }
 
-    val filteredStickers = remember(stickers, query, viewMode) {
+    val filteredStickers = remember(scopedStickers, query, viewMode) {
         val base = if (viewMode == 2) {
-            stickers.filter { it.packId.isNullOrBlank() }
+            scopedStickers.filter { it.packId.isNullOrBlank() }
         } else {
-            stickers
+            scopedStickers
         }
         val q = query.trim()
         if (q.isEmpty()) base
@@ -386,6 +391,21 @@ fun StandaloneScreen(
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (savedCount > 0) {
+                            FilterChip(
+                                selected = onlySaved,
+                                onClick = { onlySaved = true },
+                                label = { Text("Minha conta ($savedCount)") }
+                            )
+                            FilterChip(
+                                selected = !onlySaved,
+                                onClick = { onlySaved = false },
+                                label = { Text("Chat (${stickers.size})") }
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
                             selected = viewMode == 0,
                             onClick = { viewMode = 0 },
@@ -394,9 +414,9 @@ fun StandaloneScreen(
                         FilterChip(
                             selected = viewMode == 1,
                             onClick = { viewMode = 1 },
-                            label = { Text("Todas (${stickers.size})") }
+                            label = { Text("Grade (${scopedStickers.size})") }
                         )
-                        val looseCount = stickers.count { it.packId.isNullOrBlank() }
+                        val looseCount = scopedStickers.count { it.packId.isNullOrBlank() }
                         FilterChip(
                             selected = viewMode == 2,
                             onClick = { viewMode = 2 },
@@ -461,6 +481,9 @@ fun StandaloneScreen(
         val model: Any = item.rawPath?.let { ShizukuStickerRef(it) } ?: Uri.parse(item.uriString)
         val sub = buildString {
             append("${item.sizeBytes / 1024} KB")
+            if (item.savedInAccount) {
+                append(" • Na sua conta")
+            }
             if (!item.packName.isNullOrBlank()) {
                 append(" • Pack: ${item.packName}")
             } else {

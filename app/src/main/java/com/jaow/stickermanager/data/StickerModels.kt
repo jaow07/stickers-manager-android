@@ -23,7 +23,8 @@ data class StandaloneSticker(
     val packId: String? = null,
     val packName: String? = null,
     val publisher: String? = null,
-    val emojis: List<String> = emptyList()
+    val emojis: List<String> = emptyList(),
+    val savedInAccount: Boolean = false
 )
 
 data class WaPackGroup(

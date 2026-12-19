@@ -207,6 +207,9 @@ private fun StickerManagerApp(
                 return@launch
             }
 
+            // Scan account-saved stickers FIRST so user's packs show up right away
+            toScanIndices.sortByDescending { mutable[it].savedInAccount }
+
             scanningMeta = true
             scanTotal = toScanIndices.size
             scanDone = 0
