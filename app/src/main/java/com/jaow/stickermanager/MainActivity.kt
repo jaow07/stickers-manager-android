@@ -37,6 +37,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.documentfile.provider.DocumentFile
 import com.jaow.stickermanager.data.StandaloneSticker
 import com.jaow.stickermanager.data.StickerPack
